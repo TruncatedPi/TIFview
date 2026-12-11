@@ -64,6 +64,7 @@ def validate(path: Path, output: Path):
     window.show()
     app.processEvents()
     window.accept_document(doc, preview)
+    window.tabs.setCurrentWidget(window.channels_tab)
     app.processEvents()
     window.grab().save(str(output / "viewer-composite.png"))
     for channel in doc.channels:

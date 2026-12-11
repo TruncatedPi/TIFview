@@ -194,6 +194,7 @@ def test_svg_layer_controls_explain_known_unsupported_states(tmp_path, problem):
         if problem == "orientation":
             doc = replace(window.doc, orientation=3)
             window.accept_document(doc, render(doc))
+            drain(app, window)
         if problem == "canvas":
             window.doc.metadata["canvas_layer_reason"] = "White canvas needs a background layer"
         placement = Placement(x_mm=20 if problem == "outside" else 0, width_mm=.5, height_mm=.5)

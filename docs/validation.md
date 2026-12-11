@@ -484,3 +484,16 @@ The frozen Windows executable passes all **29 packaged checks**, including main
 menu/tool-strip layout, enabled Save availability while previews render, and
 Layers panel isolation/thumbnail checks. Photoshop and PrintExp verification for
 newly flattened, expanded, and drawn-layer copies remains pending in this trial.
+
+## Drag-and-drop and Photoshop tab order (v0.9.1)
+
+The full local pytest suite passes **784 tests** (`3 skipped` when optional
+`TIFVIEW_SAMPLE` is unset), including new regression tests covering file
+drag-and-drop onto `ImageView.viewport()` and `_LayerTree.viewport()`, `.svg`
+overlay import on drop, internal layer reordering when dropping onto a row body,
+and the Layers → Channels → Vectors tab order with automatic background layer
+loading on open. End-to-end checks on a local multi-layer CMYK + spot + vector
+outline sample (`validation/local/1.5inch token1.tif`) confirmed canvas drop
+opening, all layer toggles, layer drag-drop reordering, Channels inspection, and
+verified layered TIFF saving. The frozen Windows executable passes all **29
+packaged checks** including the updated tab order and viewport drop acceptance.

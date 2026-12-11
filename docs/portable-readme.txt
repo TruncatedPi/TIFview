@@ -1,4 +1,4 @@
-TIFview 0.9.0 - printing image/channel/layer viewer, SVG alignment and pixel editor
+TIFview 0.9.1 - printing image/channel/layer viewer, SVG alignment and pixel editor
 
 Windows 10/11, 64-bit (x64).
 
@@ -101,6 +101,14 @@ exact undo/redo and saves into a separate TIFF copy; save that TIFF first, then
 the alignment job. Compatible raster layers can be retained; vector/dependent
 layers, shifted masks or white padding can require a merged copy. The save
 dialog explains this. New enlarged copies need Photoshop/PrintExp validation.
+
+Version 0.9.1 highlights: Layers is now the first tab (with Channels second and
+Vectors third), matching Photoshop; opening a layered TIFF loads its layers
+automatically while keeping the preview visible. Drag-and-drop works across the
+entire window (including the image canvas and Layers panel): drop a TIFF/image
+to open it, drop an SVG onto an open image to import it as an overlay, or drop a
+.tifview.json alignment job. Internal layer drag-and-drop reordering now accepts
+drops anywhere over layer rows instead of only between rows.
 
 Version 0.9.0 workflow highlights: Save stays enabled while previews render and
 queues automatically; saving prompts to continue if the source file timestamp

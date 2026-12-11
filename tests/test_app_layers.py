@@ -88,7 +88,7 @@ def opened(tmp_path, empty_adjustment=False):
     window.show()
     app.processEvents()
     window.accept_document(doc, render(doc))
-    app.processEvents()
+    drain(app, window)
     return app, window
 
 
@@ -111,7 +111,9 @@ def no_unexpected_modal(monkeypatch):
 
 
 def test_layer_inventory_loads_on_tab_request_and_does_not_dirty_source(tmp_path, monkeypatch):
-    app, window = opened(tmp_path)
+    app = QApplication.instance() or QApplication([])
+    gui.configure_application(app)
+    doc = load_image(make_source(tmp_path))
     release, started = threading.Event(), threading.Event()
     real_run = gui.LayerLoader.run
 
@@ -121,13 +123,15 @@ def test_layer_inventory_loads_on_tab_request_and_does_not_dirty_source(tmp_path
         real_run(worker)
 
     monkeypatch.setattr(gui.LayerLoader, "run", delayed_load)
-    before = hashlib.sha256(window.doc.path.read_bytes()).digest()
-    original = window.doc.samples.copy()
+    before = hashlib.sha256(doc.path.read_bytes()).digest()
+    original = doc.samples.copy()
+    window = gui.ViewerWindow()
+    window.show()
+    app.processEvents()
     try:
+        window.accept_document(doc, render(doc))
         assert window.tabs.currentIndex() == 0
-        assert window.layer_loader is None
-        assert window.doc.layer_stack is None
-        window.tabs.setCurrentIndex(1)
+        assert window.tabs.currentWidget() is window.layers_panel
         pump(app, started.is_set)
         assert window.layer_loader is not None
         assert window.doc.layer_stack is None
@@ -154,7 +158,7 @@ def test_hidden_layer_preview_and_visibility_edit_save_native_pixels_with_undo_r
     original = window.doc.samples.copy()
     original_hash = hashlib.sha256(window.doc.path.read_bytes()).digest()
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         layer_row(window, 0).setCheckState(0, Qt.CheckState.Unchecked)
         drain(app, window)
@@ -201,7 +205,7 @@ def test_reorder_changes_merged_pixels_and_keeps_layer_selection(tmp_path):
     app, window = opened(tmp_path)
     original = window.doc.samples.copy()
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         window.layers_panel.tree.setCurrentItem(layer_row(window, 1))
         drain(app, window)
@@ -227,7 +231,7 @@ def test_reorder_changes_merged_pixels_and_keeps_layer_selection(tmp_path):
 def test_layer_without_cached_pixels_clears_previous_artwork_and_reports_reason(tmp_path):
     app, window = opened(tmp_path, empty_adjustment=True)
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         assert displayed_pixel(window, 5, 5) == (20, 40, 220)
         window.layers_panel.tree.setCurrentItem(layer_row(window, 2))
@@ -246,13 +250,13 @@ def test_layer_without_cached_pixels_clears_previous_artwork_and_reports_reason(
 def test_layers_tab_controls_and_channel_painting_retains_loaded_stack(tmp_path):
     app, window = opened(tmp_path)
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         stack = window.doc.layer_stack
         assert window.edit_toolbar.isEnabled()
         assert window.view.drawing_enabled
         assert window.tool_combo.currentText() == "Pan"
-        window.tabs.setCurrentIndex(0)
+        window.tabs.setCurrentWidget(window.channels_tab)
         window.channels.setCurrentItem(window.channels.topLevelItem(4))
         drain(app, window)
         assert window.edit_toolbar.isEnabled()
@@ -261,7 +265,7 @@ def test_layers_tab_controls_and_channel_painting_retains_loaded_stack(tmp_path)
         window.apply_drawing("Box", (5., 5.), (9., 9.))
         assert window.doc.samples[7, 7, 3] == 0
         assert window.edits.dirty
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         assert window.doc.layer_stack is stack
         assert window.tool_combo.currentText() == "Pan"
@@ -286,7 +290,7 @@ def test_quick_layer_switch_discards_stale_preview_and_runs_queued_visibility_ed
         return real_render_layer(stack, index, stride)
 
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         monkeypatch.setattr(LayerStack, "render_layer", delayed_layer)
         window.layers_panel.tree.setCurrentItem(layer_row(window, 1))
@@ -296,7 +300,7 @@ def test_quick_layer_switch_discards_stale_preview_and_runs_queued_visibility_ed
         assert getattr(window, "_pending_layer_change", None) is not None
         assert window.doc.layer_state.visible == frozenset({0, 1})
         if finish_on_channels:
-            window.tabs.setCurrentIndex(0)
+            window.tabs.setCurrentWidget(window.channels_tab)
         release.set()
         drain(app, window)
         assert window.doc.layer_state.visible == frozenset({1})
@@ -326,7 +330,7 @@ def test_queued_layer_edit_blocks_second_checkbox_and_direct_request(tmp_path, m
         return real_render_layer(stack, index, stride)
 
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         monkeypatch.setattr(LayerStack, "render_layer", delayed_layer)
         window.layers_panel.tree.setCurrentItem(layer_row(window, 1))

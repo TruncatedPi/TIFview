@@ -7,8 +7,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import tifffile
-from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt
-from PySide6.QtGui import QDropEvent, QKeyEvent, QKeySequence
+from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QKeyEvent, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsView, QMessageBox, QStyle, QStyleOptionViewItem
 
@@ -41,9 +41,12 @@ SVG = (
 def test_photoshop_layout_menus_shortcuts_and_synced_tool_strip(tmp_path):
     app, window = opened(tmp_path)
     try:
-        # Right-hand panels dock, center/left image view
+        # Right-hand panels dock, center/left image view; Photoshop tab order: Layers, Channels, Vectors
         assert window.splitter.widget(0) is window.view
         assert window.tabs.parentWidget() is window.splitter.widget(1)
+        assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["Layers", "Channels", "Vectors"]
+        assert window.tabs.currentIndex() == 0
+        assert window.tabs.currentWidget() is window.layers_panel
 
         # Standard menu bar menus
         menu_titles = [act.text() for act in window.menuBar().actions()]
@@ -60,7 +63,7 @@ def test_photoshop_layout_menus_shortcuts_and_synced_tool_strip(tmp_path):
         # Left vertical tool strip synced bi-directionally with tool_combo
         assert window.toolBarArea(window.tool_strip) == Qt.ToolBarArea.LeftToolBarArea
         assert window.tool_strip.orientation() == Qt.Orientation.Vertical
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         assert window.tool_action_map["Box"].isEnabled()
         window.tool_action_map["Box"].trigger()
@@ -85,7 +88,7 @@ def test_photoshop_layout_menus_shortcuts_and_synced_tool_strip(tmp_path):
 def test_spacebar_temporary_pan_while_drawing_tool_active(tmp_path):
     app, window = opened(tmp_path)
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         window.tool_combo.setCurrentText("Box")
         assert window.view.dragMode() == QGraphicsView.DragMode.NoDrag
@@ -166,7 +169,7 @@ def test_direct_svg_canvas_drag_center_fit_and_outline(tmp_path):
 def test_layers_panel_composite_checkbox_isolate_toggle_thumbnails_and_drag_reorder(tmp_path):
     app, window = opened(tmp_path)
     try:
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         # Thumbnails populated cleanly
         tree = window.layers_panel.tree
@@ -189,7 +192,7 @@ def test_layers_panel_composite_checkbox_isolate_toggle_thumbnails_and_drag_reor
                          metadata=None, resolution=(254, 254), extratags=[(37724, 7, len(raw), raw, False)])
         doc3 = load_image(layered_path)
         window.accept_document(doc3, render(doc3))
-        window.tabs.setCurrentIndex(1)
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         assert [tree.topLevelItem(i).text(0) for i in range(1, 4)] == ["Green", "Blue", "Red"]
 
@@ -226,5 +229,94 @@ def test_layers_panel_composite_checkbox_isolate_toggle_thumbnails_and_drag_reor
         window.undo()
         drain(app, window)
         assert window.doc.layer_state.order == (2, 1, 0)
+    finally:
+        cleanup(app, window)
+
+
+def test_file_drag_drop_on_canvas_and_layers_panel_and_svg_overlay(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    gui.configure_application(app)
+    tif_path = tmp_path / "dropped.tif"
+    tifffile.imwrite(tif_path, np.full((100, 200, 3), 230, np.uint8), photometric="rgb",
+                     metadata=None, resolution=(254, 254))
+    tif_path2 = tmp_path / "dropped-two.tif"
+    tifffile.imwrite(tif_path2, np.full((80, 120, 3), 180, np.uint8), photometric="rgb",
+                     metadata=None, resolution=(254, 254))
+    svg_path = tmp_path / "overlay.svg"
+    svg_path.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="5mm" viewBox="0 0 100 50">'
+        b'<rect x="10" y="10" width="80" height="30" fill="red"/></svg>'
+    )
+
+    window = gui.ViewerWindow()
+    window.show()
+    app.processEvents()
+    try:
+        # Drop TIFF directly onto the image canvas (ImageView.viewport())
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(tif_path))])
+        pos = QPoint(60, 60)
+        enter = QDragEnterEvent(pos, Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        move = QDragMoveEvent(pos, Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        drop = QDropEvent(pos, Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        app.sendEvent(window.view.viewport(), enter)
+        app.sendEvent(window.view.viewport(), move)
+        app.sendEvent(window.view.viewport(), drop)
+        assert enter.isAccepted() and move.isAccepted() and drop.isAccepted()
+        drain(app, window)
+        assert window.doc is not None and window.doc.path == tif_path.resolve()
+        assert window.tabs.currentWidget() is window.layers_panel
+
+        # Drop SVG onto the image canvas while a TIFF is open -> imports SVG overlay
+        svg_mime = QMimeData()
+        svg_mime.setUrls([QUrl.fromLocalFile(str(svg_path))])
+        enter_s = QDragEnterEvent(pos, Qt.DropAction.CopyAction, svg_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        move_s = QDragMoveEvent(pos, Qt.DropAction.CopyAction, svg_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        drop_s = QDropEvent(pos, Qt.DropAction.CopyAction, svg_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        app.sendEvent(window.view.viewport(), enter_s)
+        app.sendEvent(window.view.viewport(), move_s)
+        app.sendEvent(window.view.viewport(), drop_s)
+        assert enter_s.isAccepted() and move_s.isAccepted() and drop_s.isAccepted()
+        drain(app, window)
+        assert window.vectors_panel.artwork is not None
+        assert window.vectors_panel.artwork.name == "overlay.svg"
+        window.vectors_panel.mark_saved()
+
+        # Drop a second TIFF onto the Layers tree panel -> opens the new TIFF
+        window.tabs.setCurrentWidget(window.layers_panel)
+        mime2 = QMimeData()
+        mime2.setUrls([QUrl.fromLocalFile(str(tif_path2))])
+        tpos = QPoint(20, 20)
+        enter2 = QDragEnterEvent(tpos, Qt.DropAction.CopyAction, mime2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        move2 = QDragMoveEvent(tpos, Qt.DropAction.CopyAction, mime2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        drop2 = QDropEvent(tpos, Qt.DropAction.CopyAction, mime2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        app.sendEvent(window.layers_panel.tree.viewport(), enter2)
+        app.sendEvent(window.layers_panel.tree.viewport(), move2)
+        app.sendEvent(window.layers_panel.tree.viewport(), drop2)
+        assert enter2.isAccepted() and move2.isAccepted() and drop2.isAccepted()
+        drain(app, window)
+        assert window.doc.path == tif_path2.resolve()
+    finally:
+        window.vectors_panel.mark_saved()
+        cleanup(app, window)
+
+
+def test_layer_tree_internal_drop_on_row_body_reorders(tmp_path):
+    app, window = opened(tmp_path)
+    try:
+        drain(app, window)
+        tree = window.layers_panel.tree
+        # Select top layer (row 1 = Blue foreground, id=1) and drop on lower half of row 2 (Red background, id=0)
+        item1 = tree.topLevelItem(1)
+        item2 = tree.topLevelItem(2)
+        tree.setCurrentItem(item1)
+        drain(app, window)
+        rect2 = tree.visualItemRect(item2)
+        drop_pos = QPoint(rect2.center().x(), rect2.bottom() - 2)
+        empty_mime = QMimeData()
+        drop_ev = QDropEvent(drop_pos, Qt.DropAction.MoveAction, empty_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        tree.dropEvent(drop_ev)
+        drain(app, window)
+        assert window.doc.layer_state.order == (0, 1)
     finally:
         cleanup(app, window)

@@ -46,6 +46,7 @@ def test_async_open_selection_visibility_and_zoom(tmp_path):
         time.sleep(.01)
     assert window.doc is not None
     assert window.loader is None
+    window.tabs.setCurrentWidget(window.channels_tab)
     assert window.channels.topLevelItemCount() == 7
     window.channels.setCurrentItem(window.channels.topLevelItem(4))
     assert window.selected_index() == 3
@@ -145,10 +146,11 @@ def test_mouse_shape_paints_selected_spot_undo_redo_and_async_tiff_copy(tmp_path
     try:
         window.open_path(str(path))
         deadline = time.monotonic() + 15
-        while window.loader is not None and time.monotonic() < deadline:
+        while (window.loader is not None or window.layer_busy() or window.previewer is not None) and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.01)
         assert window.doc is not None and window.loader is None
+        window.tabs.setCurrentWidget(window.channels_tab)
         window.channels.setCurrentItem(window.channels.topLevelItem(4))
         window.actual()
         window.tool_combo.setCurrentText("Box")

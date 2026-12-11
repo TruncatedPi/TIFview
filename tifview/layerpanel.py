@@ -14,6 +14,12 @@ LAYER_ID_ROLE = int(Qt.ItemDataRole.UserRole)
 _KEEP_SELECTION = object()
 
 
+def _local_urls(mime_data) -> list[str]:
+    if mime_data is None or not hasattr(mime_data, "hasUrls") or not mime_data.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime_data.urls() if url.isLocalFile() and url.toLocalFile()]
+
+
 class _LayerTree(QTreeWidget):
     def __init__(self, panel: LayersPanel):
         super().__init__(panel)
@@ -45,7 +51,42 @@ class _LayerTree(QTreeWidget):
                     return
         super().mousePressEvent(event)
 
+    def dragEnterEvent(self, event):
+        if _local_urls(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        if event.source() is self:
+            if self._panel._busy or self._panel._edit_reason is not None:
+                event.ignore()
+                return
+            super().dragEnterEvent(event)
+            if not event.isAccepted():
+                event.setDropAction(Qt.DropAction.MoveAction)
+                event.accept()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if _local_urls(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        if event.source() is self:
+            if self._panel._busy or self._panel._edit_reason is not None:
+                event.ignore()
+                return
+            super().dragMoveEvent(event)
+            if not event.isAccepted():
+                event.setDropAction(Qt.DropAction.MoveAction)
+                event.accept()
+            return
+        super().dragMoveEvent(event)
+
     def dropEvent(self, event):
+        paths = _local_urls(event.mimeData())
+        if paths:
+            event.acceptProposedAction()
+            self._panel.files_dropped.emit(paths)
+            return
         panel = self._panel
         item = self.currentItem()
         source_id = item.data(0, LAYER_ID_ROLE) if item is not None else None
@@ -59,8 +100,13 @@ class _LayerTree(QTreeWidget):
             target_row = self.topLevelItemCount()
         else:
             row = drop_index.row()
-            if self.dropIndicatorPosition() == QAbstractItemView.DropIndicatorPosition.BelowItem:
+            indicator = self.dropIndicatorPosition()
+            if indicator == QAbstractItemView.DropIndicatorPosition.BelowItem:
                 row += 1
+            elif indicator != QAbstractItemView.DropIndicatorPosition.AboveItem:
+                rect = self.visualRect(drop_index)
+                if rect.isValid() and pos.y() >= rect.center().y():
+                    row += 1
             target_row = max(1, min(self.topLevelItemCount(), row))
         old_pos = old_row - 1
         new_pos = target_row - 2 if target_row > old_row else target_row - 1
@@ -84,6 +130,7 @@ class LayersPanel(QWidget):
     reorder_requested = Signal(int, int)  # Source layer ID and 0-based target position.
     flatten_requested = Signal()
     import_svg_requested = Signal()
+    files_dropped = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)

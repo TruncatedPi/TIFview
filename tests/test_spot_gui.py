@@ -30,6 +30,7 @@ def opened(tmp_path):
     window.show()
     app.processEvents()
     window.accept_document(doc, render(doc))
+    window.tabs.setCurrentWidget(window.channels_tab)
     app.processEvents()
     return app, window
 

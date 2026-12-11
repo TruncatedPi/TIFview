@@ -48,6 +48,8 @@ def test_save_shortcut_queued_save_during_preview_verify_false_and_mtime_change(
             assert release.wait(5)
             return real_render(*args, **kwargs)
 
+        drain(app, window)
+        window.tabs.setCurrentWidget(window.channels_tab)
         monkeypatch.setattr(gui, "render", controlled_render)
         window.channels.topLevelItem(1).setCheckState(0, Qt.CheckState.Unchecked)
         pump(app, started.is_set)
@@ -216,6 +218,7 @@ def test_flatten_layers_and_flatten_and_add_svg_layer_roundtrip(tmp_path):
 def test_gui_svg_save_dialog_flatten_and_add_svg_on_expanded_canvas(tmp_path, monkeypatch):
     app, window = opened(tmp_path)
     try:
+        drain(app, window)
         # Mark canvas_layer_reason as blocking layers and install an SVG overlay
         window.doc.metadata["canvas_layer_reason"] = "Canvas expansion cannot retain vector layers"
         art = SvgArtwork.from_bytes(SVG, "overlay.svg")

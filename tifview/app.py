@@ -41,11 +41,18 @@ ASYNC_PREVIEW_PIXELS = 2_000_000
 CHANNEL_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
 
+def _local_file_urls(mime_data) -> list[str]:
+    if mime_data is None or not mime_data.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime_data.urls() if url.isLocalFile() and url.toLocalFile()]
+
+
 class ImageView(QGraphicsView):
     zoom_changed = Signal(float)
     pixel_hovered = Signal(int, int)
     draw_requested = Signal(str, object, object)
     svg_moved = Signal(float, float)
+    files_dropped = Signal(list)
 
     def __init__(self):
         super().__init__()
@@ -284,6 +291,26 @@ class ImageView(QGraphicsView):
             event.accept()
             return
         super().mouseMoveEvent(event)
+
+    def dragEnterEvent(self, event):
+        if _local_file_urls(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if _local_file_urls(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event):
+        paths = _local_file_urls(event.mimeData())
+        if paths:
+            event.acceptProposedAction()
+            self.files_dropped.emit(paths)
+            return
+        event.ignore()
 
 
 class Loader(QThread):
@@ -780,20 +807,22 @@ class ViewerWindow(QMainWindow):
         self.fill.toggled.connect(self.drawing_style_changed)
 
         sidebar = QWidget()
-        layout = QVBoxLayout(sidebar)
+        sidebar_layout = QVBoxLayout(sidebar)
         self.file_label = QLabel("Open a TIFF to inspect its channels")
         self.file_label.setWordWrap(True)
         self.file_label.setStyleSheet("font-weight: 600; font-size: 14px;")
-        layout.addWidget(self.file_label)
+        sidebar_layout.addWidget(self.file_label)
         self.dimensions = QLabel("TIFF · PNG · JPEG · BMP · WebP")
         self.dimensions.setWordWrap(True)
-        layout.addWidget(self.dimensions)
+        sidebar_layout.addWidget(self.dimensions)
         self.tabs = QTabWidget()
-        channel_tab = QWidget()
-        channel_layout = QVBoxLayout(channel_tab)
+        sidebar_layout.addWidget(self.tabs, 1)
+        self.layers_panel = LayersPanel()
+        self.tabs.addTab(self.layers_panel, "Layers")
+        self.channels_tab = QWidget()
+        channel_layout = QVBoxLayout(self.channels_tab)
         channel_layout.setContentsMargins(0, 6, 0, 0)
-        layout.addWidget(self.tabs, 1)
-        self.tabs.addTab(channel_tab, "Channels")
+        self.tabs.addTab(self.channels_tab, "Channels")
         # Keep channel display controls together when switching to layer pixels.
         layout = channel_layout
         layout.addWidget(QLabel("Channels · right-click for spot options"))
@@ -833,17 +862,16 @@ class ViewerWindow(QMainWindow):
         self.channel_info = QLabel("Select a channel for grayscale. Tick channels to change the composite.")
         self.channel_info.setWordWrap(True)
         layout.addWidget(self.channel_info)
-        self.layers_panel = LayersPanel()
-        self.tabs.addTab(self.layers_panel, "Layers")
-        self.tabs.currentChanged.connect(self.tab_changed)
         self.layers_panel.selection_changed.connect(self.layer_selection_changed)
         self.layers_panel.visibility_requested.connect(self.layer_visibility_changed)
         self.layers_panel.move_requested.connect(self.move_layer)
         self.layers_panel.reorder_requested.connect(self.move_layer_to)
         self.layers_panel.flatten_requested.connect(self.flatten_layers_action)
         self.layers_panel.import_svg_requested.connect(self.choose_svg)
+        self.layers_panel.files_dropped.connect(self.handle_dropped_files)
         self.vectors_panel = VectorsPanel()
         self.tabs.addTab(self.vectors_panel, "Vectors")
+        self.tabs.currentChanged.connect(self.tab_changed)
         self.vectors_panel.import_requested.connect(self.choose_svg)
         self.vectors_panel.load_requested.connect(self.choose_alignment_job)
         self.vectors_panel.save_requested.connect(self.choose_save_job)
@@ -860,12 +888,13 @@ class ViewerWindow(QMainWindow):
         self.notice.setWordWrap(True)
         self.notice.setStyleSheet("background: #4a3810; color: #fde68a; border: 1px solid #855e14; padding: 8px; border-radius: 3px;")
         self.notice.hide()
-        layout.addWidget(self.notice)
+        sidebar_layout.addWidget(self.notice)
         self.view = ImageView()
         self.view.zoom_changed.connect(self.zoom_updated)
         self.view.pixel_hovered.connect(self.inspect_pixel)
         self.view.draw_requested.connect(self.apply_drawing)
         self.view.svg_moved.connect(self.vectors_panel.move_by)
+        self.view.files_dropped.connect(self.handle_dropped_files)
         self.splitter = QSplitter()
         self.splitter.addWidget(self.view)
         self.splitter.addWidget(sidebar)
@@ -920,6 +949,7 @@ class ViewerWindow(QMainWindow):
         self.open_action.setEnabled(True)
         self.set_controls()
         if self.doc:
+            self._maybe_load_layers()
             self.refresh()
 
     def load_failed(self, message: str):
@@ -940,7 +970,7 @@ class ViewerWindow(QMainWindow):
         self._last_edit_sequence = 0
         self.vectors_panel.bind_image(self.edits.state)
         self.tabs.blockSignals(True)
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.layers_panel)
         self.tabs.blockSignals(False)
         self.layers_panel.set_edit_reason(None)
         self.layers_panel.set_layers(None, selected=None)
@@ -989,12 +1019,14 @@ class ViewerWindow(QMainWindow):
         self.statusBar().showMessage("Source untouched · Wheel: zoom · Drag: pan · F: fit · 1: actual pixels")
         if preview is None:
             self.view.clear_image(doc.width, doc.height)
+            self._maybe_load_layers()
             self.refresh()
         else:
             key, _ = self.preview_settings()
             self.preview_cache.put(key, preview)
             self._requested_preview = self._displayed_preview = key
             self.view.set_image(preview, reset=True)
+            self._maybe_load_layers()
 
     def update_draw_color_button(self):
         r, g, b = self.draw_color
@@ -1025,7 +1057,10 @@ class ViewerWindow(QMainWindow):
                                 f"{len(doc.channels)} samples · {doc.samples.nbytes / 2**20:.1f} MiB raw")
 
     def layer_mode(self):
-        return self.tabs.currentIndex() == 1
+        return self.tabs.currentWidget() is self.layers_panel
+
+    def channel_mode(self):
+        return self.tabs.currentWidget() is self.channels_tab
 
     def install_svg(self, artwork, placement=None, dirty=True):
         if self.doc is None or not self.doc.metadata.get("dpi"):
@@ -1226,19 +1261,22 @@ class ViewerWindow(QMainWindow):
         return (self.layer_loader is not None or self.layer_editor is not None or
                 getattr(self, "_pending_layer_change", None) is not None)
 
+    def _maybe_load_layers(self):
+        if (self.layer_mode() and self.doc and self.doc.metadata.get("has_photoshop_layers")
+                and self.doc.layer_stack is None and not self.doc.metadata.get("canvas_layer_reason")
+                and not self.layer_busy() and self.saver is None and self.loader is None):
+            self.layer_loader = LayerLoader(self.edits.original)
+            self.layer_loader.loaded.connect(self.accept_layers)
+            self.layer_loader.failed.connect(self.layers_failed)
+            self.layer_loader.finished.connect(self.layers_finished)
+            self.layer_loader.start()
+            self.set_controls()
+            self.layers_panel.notice.setText("Reading Photoshop layer records…")
+
     def tab_changed(self, *_):
         self.tool_combo.setCurrentIndex(0)
         self.set_controls()
-        if (self.layer_mode() and self.doc and self.doc.metadata.get("has_photoshop_layers")
-                and self.doc.layer_stack is None and not self.doc.metadata.get("canvas_layer_reason")):
-            if not self.layer_busy() and self.saver is None:
-                self.layer_loader = LayerLoader(self.edits.original)
-                self.layer_loader.loaded.connect(self.accept_layers)
-                self.layer_loader.failed.connect(self.layers_failed)
-                self.layer_loader.finished.connect(self.layers_finished)
-                self.layer_loader.start()
-                self.set_controls()
-                self.layers_panel.notice.setText("Reading Photoshop layer records…")
+        self._maybe_load_layers()
         self.refresh()
 
     def accept_layers(self, stack):
@@ -1828,8 +1866,8 @@ class ViewerWindow(QMainWindow):
             available = history and (history.can_redo if forward else history.can_undo)
             action.setEnabled(bool(available and not busy and (not rendering or history is self.vectors_panel)))
         channel_drawing_allowed = (editable and selected is not None and not busy and not rendering
-                                   and self.tabs.currentIndex() == 0)
-        layer_drawing_allowed = (editable and not busy and not rendering and self.tabs.currentIndex() == 1
+                                   and self.channel_mode())
+        layer_drawing_allowed = (editable and not busy and not rendering and self.layer_mode()
                                  and not (self.doc and self.doc.metadata.get("canvas_layer_reason"))
                                  and (self.doc and self.doc.orientation == 1))
         can_draw = channel_drawing_allowed or layer_drawing_allowed
@@ -1839,7 +1877,7 @@ class ViewerWindow(QMainWindow):
         self.channels.setEnabled(self.loader is None)
         self.view.drawing_enabled = can_draw
 
-        in_layer_tab = self.tabs.currentIndex() == 1
+        in_layer_tab = self.layer_mode()
         self.shade_label_action.setVisible(not in_layer_tab)
         self.shade_action.setVisible(not in_layer_tab)
         self.draw_color_label_action.setVisible(in_layer_tab)
@@ -1934,7 +1972,8 @@ class ViewerWindow(QMainWindow):
             state = self.doc.layer_state
             return (self._preview_version, stride, "layer", index, state), {"layer": index}
         if self.layer_mode() and self.doc.layer_stack is None:
-            return (self._preview_version, 1, "layer-empty-composite"), dict(selected=None,
+            stride = self.layer_preview_stride() if self.view.fitted and self.doc.width * self.doc.height > 2_000_000 else 1
+            return (self._preview_version, stride, "layer-empty-composite"), dict(selected=None,
                     visible={c.index for c in self.doc.channels if c.index < self.doc.base_count or c.kind == "Transparency"})
         settings = dict(selected=self.selected_index(), colored=self.style_combo.currentIndex() == 1,
                         visible=self.visible_indices(), overlays=self.overlays.isChecked(),
@@ -1963,7 +2002,8 @@ class ViewerWindow(QMainWindow):
             if self.previewer:
                 self.previewer.requestInterruption()
             self._requested_preview = self._displayed_preview = self._pending_preview = None
-            self.view.clear_image(self.doc.width, self.doc.height)
+            if self.view.image_item.pixmap().isNull():
+                self.view.clear_image(self.doc.width, self.doc.height)
             return
         key, settings = self.preview_settings()
         self._requested_preview = key
@@ -2132,15 +2172,57 @@ class ViewerWindow(QMainWindow):
         dialog.deleteLater()
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls() and any(u.isLocalFile() for u in event.mimeData().urls()):
+        if _local_file_urls(event.mimeData()):
             event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if _local_file_urls(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            if url.isLocalFile():
-                self.open_path(url.toLocalFile())
-                event.acceptProposedAction()
-                break
+        paths = _local_file_urls(event.mimeData())
+        if paths:
+            event.acceptProposedAction()
+            self.handle_dropped_files(paths)
+        else:
+            event.ignore()
+
+    def handle_dropped_files(self, paths: list[str]):
+        if not paths:
+            return
+        path = paths[0]
+        lower = path.lower()
+        if lower.endswith(".svg"):
+            if self.doc is None:
+                QMessageBox.warning(self, "Open an image first",
+                                    "Open a TIFF or raster image before dropping an SVG overlay onto it.")
+                return
+            if self.loader is not None or self.saver is not None or self.layer_busy():
+                return
+            try:
+                self.offer_svg_canvas(SvgArtwork.read(path))
+            except Exception as exc:
+                QMessageBox.warning(self, "Could not import SVG", str(exc))
+            return
+        if lower.endswith(".tifview.json"):
+            if self.doc is None:
+                QMessageBox.warning(self, "Open an image first",
+                                    "Open the associated image before dropping an alignment job onto it.")
+                return
+            if self.loader is not None or self.saver is not None or self.layer_busy():
+                return
+            try:
+                artwork, placement = load_job(path, self.doc)
+                self.install_svg(artwork, placement, dirty=False)
+                self.statusBar().showMessage("Loaded alignment job · Original image unchanged")
+            except Exception as exc:
+                QMessageBox.warning(self, "Could not open alignment job", str(exc))
+            return
+        self.open_path(path)
 
     def closeEvent(self, event):
         # A decoder cannot safely be terminated midway through a codec operation.

@@ -7,8 +7,8 @@ import traceback
 
 import numpy as np
 import tifffile
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QMimeData, QPoint, QTimer, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QImage
 from PySide6.QtWidgets import QApplication, QLineEdit, QLabel
 
 import tifview.app as gui
@@ -69,10 +69,34 @@ def run(image_path: str, report_path: str) -> int:
                 raise AssertionError("No document loaded")
             assert __version__ in window.windowTitle() and window.version_label.isVisible()
             assert window.splitter.widget(0) is window.view
+            assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["Layers", "Channels", "Vectors"]
+            assert window.tabs.currentIndex() == 0
             assert [a.text() for a in window.menuBar().actions()] == [
                 "File", "Edit", "Image", "Layer", "Spots", "Vectors", "View", "Help"
             ]
             assert set(window.tool_action_map) == {"Pan", "Box", "Ellipse", "Line", "Text"}
+            drop_mime = QMimeData()
+            drop_mime.setUrls([QUrl.fromLocalFile(str(source))])
+            de = QDragEnterEvent(QPoint(20, 20), Qt.DropAction.CopyAction, drop_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            dm = QDragMoveEvent(QPoint(20, 20), Qt.DropAction.CopyAction, drop_mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            app.sendEvent(window.view.viewport(), de)
+            app.sendEvent(window.view.viewport(), dm)
+            assert de.isAccepted() and dm.isAccepted()
+
+            def drain_layers():
+                deadline = time.monotonic() + 20
+                while (window.layer_busy() or window.previewer is not None) and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(.005)
+                app.processEvents()
+                assert not window.layer_busy() and window.previewer is None
+                assert not errors, "; ".join(errors)
+
+            # Opening a layered TIFF lands on Layers (tab 0) and loads its layer stack.
+            drain_layers()
+            assert window.doc.layer_stack is not None
+            window.tabs.setCurrentWidget(window.channels_tab)
+            drain_layers()
             # The build script supplies a known synthetic RGB + two spots + alpha TIFF.
             assert [c.name for c in doc.channels] == [
                 "Red", "Green", "Blue", "White Ink", "Varnish", "Saved selection"]
@@ -177,18 +201,8 @@ def run(image_path: str, report_path: str) -> int:
             np.testing.assert_array_equal(displayed, render(window.doc, **settings))
             assert window.save_action.isEnabled()
             np.testing.assert_array_equal(reopened.samples, window.doc.samples)
-            # Exercise lazy layer decoding and the same native merge/save path
-            # used for Photoshop visibility/order changes in the portable app.
-            def drain_layers():
-                deadline = time.monotonic() + 20
-                while (window.layer_busy() or window.previewer is not None) and time.monotonic() < deadline:
-                    app.processEvents()
-                    time.sleep(.005)
-                app.processEvents()
-                assert not window.layer_busy() and window.previewer is None
-                assert not errors, "; ".join(errors)
-
-            window.tabs.setCurrentIndex(1)
+            # Exercise the native merge/save path for Photoshop visibility/order changes.
+            window.tabs.setCurrentWidget(window.layers_panel)
             drain_layers()
             assert [layer.name for layer in window.doc.layer_stack.layers] == [
                 "SYNTHETIC original base", "SYNTHETIC overlay"]

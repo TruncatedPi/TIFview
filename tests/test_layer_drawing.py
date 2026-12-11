@@ -215,8 +215,8 @@ def test_drawn_layer_visibility_reorder_and_save(tmp_path, app):
 def test_gui_layer_drawing(tmp_path, monkeypatch):
     app, window = opened(tmp_path)
     try:
-        # Switch to Layers tab
-        window.tabs.setCurrentIndex(1)
+        # Ensure Layers tab is active
+        window.tabs.setCurrentWidget(window.layers_panel)
         drain(app, window)
         assert window.edit_toolbar.isEnabled()
         assert window.view.drawing_enabled
